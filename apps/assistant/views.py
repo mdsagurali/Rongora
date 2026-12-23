@@ -3,6 +3,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import serializers
 from django.utils import timezone
 
 from .models import ChatSession, AssistantUsage
@@ -12,6 +14,19 @@ from .services import send_message
 
 class AssistantChatAPIView(APIView):
     permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=ChatRequestSerializer,
+        responses={
+            200: inline_serializer(
+                name="AssistantChatResponse",
+                fields={
+                    "session_id": serializers.IntegerField(),
+                    "answer": serializers.CharField(),
+                },
+            ),
+        },
+    )
 
     def post(self, request):
         serializer = ChatRequestSerializer(data=request.data)
@@ -70,6 +85,19 @@ class AssistantSessionDetailAPIView(generics.RetrieveAPIView):
 
 class AssistantUsageAPIView(APIView):
     permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        responses={
+            200: inline_serializer(
+                name="AssistantUsageResponse",
+                fields={
+                    "daily_limit": serializers.IntegerField(),
+                    "used": serializers.IntegerField(),
+                    "remaining": serializers.IntegerField(),
+                },
+            ),
+        },
+    )
 
     def get(self, request):
         usage = AssistantUsage.objects.filter(

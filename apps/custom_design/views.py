@@ -3,6 +3,7 @@ from urllib.parse import urlparse
 
 from django.conf import settings
 from rest_framework import generics, serializers, status
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -401,6 +402,7 @@ class CustomDesignCheckoutAPIView(APIView):
 class VendorCompleteCustomPickupAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(request=None, responses={200: CustomRequestReadSerializer})
     def post(self, request, pk):
         from .services import complete_custom_pickup
         from .serializers import CustomRequestReadSerializer
@@ -418,6 +420,7 @@ class VendorCompleteCustomPickupAPIView(APIView):
 class CustomRequestReferenceImageAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses={200: OpenApiTypes.BINARY})
     def get(self, request, pk):
         import os
 

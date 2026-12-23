@@ -1,5 +1,5 @@
 from rest_framework import serializers
-
+from drf_spectacular.utils import extend_schema_serializer
 from .models import ChatSession, ChatMessage
 
 
@@ -12,6 +12,7 @@ class ChatRequestSerializer(serializers.Serializer):
     session_id = serializers.IntegerField(required=False, min_value=1)
 
 
+@extend_schema_serializer(component_name="AssistantChatMessage")
 class ChatMessageSerializer(serializers.ModelSerializer):
     class Meta:
         model = ChatMessage

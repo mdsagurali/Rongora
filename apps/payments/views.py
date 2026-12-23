@@ -1,6 +1,6 @@
 from decimal import Decimal
 from urllib.parse import urlparse
-
+from drf_spectacular.types import OpenApiTypes
 
 from django.conf import settings
 from django.db import transaction
@@ -273,6 +273,18 @@ class CheckoutAPIView(APIView):
 
 class EventCheckoutAPIView(CheckoutAPIView):
     serializer_class = EventCheckoutSerializer
+    @extend_schema(
+        operation_id="payments_event_checkout",
+        request=EventCheckoutSerializer,
+        responses={
+            200: OpenApiTypes.OBJECT,
+            201: OpenApiTypes.OBJECT,
+            502: OpenApiTypes.OBJECT,
+        },
+    )
+
+    def post(self, request):
+        return super().post(request)
 
     def create_payment(self, *, user, data, delivery_address):
         return create_event_checkout_payment(
@@ -284,6 +296,7 @@ class EventCheckoutAPIView(CheckoutAPIView):
             delivery_address=delivery_address,
             tip_amount=data["tip_amount"],
         )
+
 
 
 

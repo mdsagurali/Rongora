@@ -72,7 +72,7 @@ class CustomRequestCreateSerializer(serializers.ModelSerializer):
 class CustomRequestReadSerializer(serializers.ModelSerializer):
     has_reference_image = serializers.SerializerMethodField()
 
-    def get_has_reference_image(self, obj):
+    def get_has_reference_image(self, obj) -> bool:
         return bool(obj.reference_image)
 
     vendor_name = serializers.CharField(

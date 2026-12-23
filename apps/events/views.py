@@ -2,7 +2,8 @@ from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import serializers
 from .models import Event, Invitation
 from .serializers import (
     EventSerializer,
@@ -81,7 +82,16 @@ class InvitationListCreateAPIView(generics.ListCreateAPIView):
 
 class InvitationAcceptAPIView(APIView):
     permission_classes = [IsAuthenticated]
-
+    @extend_schema(
+        request=None,
+        responses={
+            200: InvitationSerializer,
+            400: inline_serializer(
+                name="InvitationExpiredResponse",
+                fields={"detail": serializers.CharField()},
+            ),
+        },
+    )
     def post(self, request, token):
         invitation, expired = respond_to_invitation(
             token=token,
@@ -104,6 +114,16 @@ class InvitationAcceptAPIView(APIView):
 class InvitationDeclineAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        request=None,
+        responses={
+            200: InvitationSerializer,
+            400: inline_serializer(
+                name="InvitationDeclineExpiredResponse",
+                fields={"detail": serializers.CharField()},
+            ),
+        },
+    )
     def post(self, request, token):
         invitation, expired = respond_to_invitation(
             token=token,

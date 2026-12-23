@@ -5,6 +5,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema
 
 from .models import Ticket, ChatMessage, Dispute
 from .permissions import IsCustomer, IsSupportStaff
@@ -90,6 +91,10 @@ class TicketDetailAPIView(generics.RetrieveAPIView):
 class TicketStaffUpdateAPIView(APIView):
     permission_classes = [IsAuthenticated, IsSupportStaff]
 
+    @extend_schema(
+        request=TicketStaffUpdateSerializer,
+        responses={200: TicketSerializer},
+    )
     def patch(self, request, pk):
         ticket = get_object_or_404(Ticket, pk=pk)
 
@@ -154,15 +159,10 @@ class TicketMessageListCreateAPIView(generics.ListCreateAPIView):
             status=status.HTTP_201_CREATED,
         )
 
-    def get_serializer(self, *args, **kwargs):
+    def get_serializer_class(self):
         if self.request.method == "POST":
-            kwargs.setdefault("data", self.request.data)
-            return ChatMessageCreateSerializer(
-                *args,
-                context=self.get_serializer_context(),
-                **kwargs,
-            )
-        return super().get_serializer(*args, **kwargs)
+            return ChatMessageCreateSerializer
+        return ChatMessageSerializer
 
 
 class ChatMessageCreateSerializer(ChatMessageSerializer):
@@ -227,6 +227,10 @@ class DisputeDetailAPIView(generics.RetrieveAPIView):
 class DisputeStaffReviewAPIView(APIView):
     permission_classes = [IsAuthenticated, IsSupportStaff]
 
+    @extend_schema(
+        request=DisputeReviewSerializer,
+        responses={200: DisputeSerializer},
+    )
     def patch(self, request, pk):
         dispute = get_object_or_404(Dispute, pk=pk)
 
