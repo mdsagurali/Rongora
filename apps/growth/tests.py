@@ -19,6 +19,8 @@ from .models import (
     ReferralReward,
     TopVendorBadge,
 )
+from .github_actions import GitHubActionsDispatchError
+
 from .services import (
     create_referral_profile,
     get_top_vendor_candidates,
@@ -558,9 +560,11 @@ class GrowthAPITests(TestCase):
         self.assertEqual(negative_reward.status_code, 400)
         self.assertEqual(zero_window.status_code, 400)
 
-    @patch("apps.growth.views.process_referral_rewards_task.delay")
-    def test_admin_can_access_reward_and_candidate_endpoints(self, mock_delay):
-        mock_delay.return_value.id = "test-referral-task-id"
+    @patch("apps.growth.views.dispatch_referral_rewards_workflow")
+    def test_admin_can_access_reward_and_candidate_endpoints(
+        self, mock_dispatch
+    ):
+        mock_dispatch.return_value = "test-referral-request-id"
         self.client.force_authenticate(user=self.admin)
 
         rewards = self.client.get("/api/growth/admin/referral-rewards/")
@@ -573,11 +577,30 @@ class GrowthAPITests(TestCase):
 
         self.assertEqual(rewards.status_code, 200)
         self.assertEqual(process.status_code, 202)
-        self.assertEqual(process.data["status"], "queued")
-        self.assertEqual(process.data["task_id"], "test-referral-task-id")
-        mock_delay.assert_called_once_with()
+        self.assertEqual(process.data["status"], "dispatched")
+        self.assertEqual(process.data["task_id"], "test-referral-request-id")
+        mock_dispatch.assert_called_once_with()
+
         self.assertEqual(candidates.status_code, 200)
         self.assertEqual(candidates.data[0]["vendor_id"], self.vendor.pk)
+
+
+    @patch(
+        "apps.growth.views.dispatch_referral_rewards_workflow",
+        side_effect=GitHubActionsDispatchError("Dispatch failed"),
+    )
+    def test_admin_reward_dispatch_failure_returns_503(self, mock_dispatch):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            "/api/growth/admin/process-rewards/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.data["status"], "dispatch_failed")
+        mock_dispatch.assert_called_once_with()
 
     def test_admin_can_award_top_vendor_badge(self):
         self.client.force_authenticate(user=self.admin)

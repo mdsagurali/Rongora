@@ -1,5 +1,5 @@
 import sys
-
+from ssl import CERT_REQUIRED
 from pathlib import Path
 import environ
 
@@ -286,14 +286,67 @@ ASGI_APPLICATION = "config.asgi.application"
 
 
 # Celery configuration
-CELERY_BROKER_URL = env(
-    "CELERY_BROKER_URL",
-    default=env("REDIS_URL", default="redis://127.0.0.1:6379/0"),
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+
+def configure_redis_tls(url):
+    if not url.startswith("rediss://"):
+        return url
+
+    parsed = urlsplit(url)
+    query = dict(parse_qsl(parsed.query))
+    query["ssl_cert_reqs"] = "required"
+
+    return urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            urlencode(query),
+            parsed.fragment,
+        )
+    )
+
+
+GITHUB_ACTIONS_TOKEN = env(
+    "GITHUB_ACTIONS_TOKEN",
+    default="",
 )
-CELERY_RESULT_BACKEND = env(
-    "CELERY_RESULT_BACKEND",
-    default=env("REDIS_URL", default="redis://127.0.0.1:6379/0"),
+GITHUB_REPOSITORY = env(
+    "GITHUB_REPOSITORY",
+    default="mdsagurali/Rongora",
 )
+GITHUB_ACTIONS_REF = env(
+    "GITHUB_ACTIONS_REF",
+    default="main",
+)
+GITHUB_REFERRAL_REWARDS_WORKFLOW = env(
+    "GITHUB_REFERRAL_REWARDS_WORKFLOW",
+    default="process-referral-rewards.yml",
+)
+
+CELERY_BROKER_URL = configure_redis_tls(
+    env(
+        "CELERY_BROKER_URL",
+        default=env("REDIS_URL", default="redis://127.0.0.1:6379/0"),
+    )
+)
+
+CELERY_RESULT_BACKEND = configure_redis_tls(
+    env(
+        "CELERY_RESULT_BACKEND",
+        default=env("REDIS_URL", default="redis://127.0.0.1:6379/0"),
+    )
+)
+
+CELERY_BROKER_USE_SSL = {
+    "ssl_cert_reqs": CERT_REQUIRED,
+}
+
+CELERY_REDIS_BACKEND_USE_SSL = {
+    "ssl_cert_reqs": CERT_REQUIRED,
+}
+
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
@@ -302,12 +355,7 @@ CELERY_ENABLE_UTC = True
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = 300
 CELERY_TASK_SOFT_TIME_LIMIT = 240
-CELERY_BEAT_SCHEDULE = {
-    "process-referral-rewards-daily": {
-        "task": "apps.growth.tasks.process_referral_rewards_task",
-        "schedule": 86400.0,
-    },
-}
+
 
 CHANNEL_LAYERS = {
     "default": {

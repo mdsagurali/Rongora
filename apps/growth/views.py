@@ -1,8 +1,14 @@
 from django.db import transaction
-from rest_framework import generics, permissions, status
+from rest_framework import generics, permissions, serializers, status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema, inline_serializer
+
+from .github_actions import (
+    GitHubActionsDispatchError,
+    dispatch_referral_rewards_workflow,
+)
 
 from .models import GrowthSettings, Referral, ReferralReward, TopVendorBadge
 from .serializers import (
@@ -13,7 +19,7 @@ from .serializers import (
     TopVendorToggleSerializer,
     TopVendorBadgeSerializer,
 )
-from .tasks import process_referral_rewards_task
+
 from .services import (
     create_referral_profile,
     get_top_vendor_candidates,
@@ -36,6 +42,16 @@ class IsRongoraAdmin(permissions.BasePermission):
 class MyReferralAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
+    @extend_schema(
+        responses={200: inline_serializer(
+            name="MyReferralResponse",
+            fields={
+                "profile": ReferralProfileSerializer(),
+                "referrals": ReferralSerializer(many=True),
+                "rewards": ReferralRewardSerializer(many=True),
+            },
+        )},
+    )
     def get(self, request):
         profile = create_referral_profile(user=request.user)
         referrals = Referral.objects.filter(
@@ -56,6 +72,16 @@ class MyReferralAPIView(APIView):
 class TopVendorListAPIView(APIView):
     permission_classes = [permissions.AllowAny]
 
+    @extend_schema(
+        responses={200: inline_serializer(
+            name="TopVendorListItem",
+            many=True,
+            fields={
+                "vendor_id": serializers.IntegerField(),
+                "business_name": serializers.CharField(),
+            },
+        )},
+    )
     def get(self, request):
         from apps.vendors.models import VendorProfile
 
@@ -81,11 +107,16 @@ class TopVendorListAPIView(APIView):
 class AdminGrowthSettingsAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsRongoraAdmin]
 
+    @extend_schema(responses={200: GrowthSettingsSerializer})
     def get(self, request):
         return Response(
             GrowthSettingsSerializer(get_growth_settings()).data
         )
 
+    @extend_schema(
+        request=GrowthSettingsSerializer,
+        responses={200: GrowthSettingsSerializer},
+    )
     def patch(self, request):
         settings_obj = get_growth_settings()
         serializer = GrowthSettingsSerializer(
@@ -109,21 +140,62 @@ class AdminReferralRewardsAPIView(generics.ListAPIView):
 class AdminProcessRewardsAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsRongoraAdmin]
 
+    @extend_schema(
+        request=None,
+        responses={202: inline_serializer(
+            name="AdminProcessRewardsResponse",
+            fields={
+                "message": serializers.CharField(),
+                "task_id": serializers.CharField(),
+                "status": serializers.CharField(),
+            },
+        )},
+    )
     def post(self, request):
-        task = process_referral_rewards_task.delay()
+        try:
+            request_id = dispatch_referral_rewards_workflow()
+        except GitHubActionsDispatchError:
+            return Response(
+                {
+                    "message": (
+                        "Could not dispatch referral reward processing. "
+                        "Check GitHub Actions configuration."
+                    ),
+                    "status": "dispatch_failed",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
         return Response(
             {
-                "message": "Referral reward processing has been queued.",
-                "task_id": task.id,
-                "status": "queued",
+                "message": (
+                    "Referral reward processing was dispatched "
+                    "to GitHub Actions."
+                ),
+                "task_id": request_id,
+                "status": "dispatched",
             },
             status=status.HTTP_202_ACCEPTED,
         )
-
-
 class AdminTopVendorCandidatesAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsRongoraAdmin]
 
+    @extend_schema(
+        responses={200: inline_serializer(
+            name="AdminTopVendorCandidate",
+            many=True,
+            fields={
+                "vendor_id": serializers.IntegerField(),
+                "business_name": serializers.CharField(),
+                "sales_count": serializers.IntegerField(),
+                "returned_count": serializers.IntegerField(),
+                "return_rate": serializers.DecimalField(
+                    max_digits=6, decimal_places=2
+                ),
+                "is_top_vendor": serializers.BooleanField(),
+            },
+        )},
+    )
     def get(self, request):
         return Response(get_top_vendor_candidates())
 
@@ -131,6 +203,10 @@ class AdminTopVendorCandidatesAPIView(APIView):
 class AdminTopVendorToggleAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsRongoraAdmin]
 
+    @extend_schema(
+        request=TopVendorToggleSerializer,
+        responses={200: TopVendorBadgeSerializer},
+    )
     def post(self, request, vendor_id):
         serializer = TopVendorToggleSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
