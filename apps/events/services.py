@@ -1,13 +1,11 @@
-from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.notifications.models import Notification
-
+from .email_service import deliver_invitation_email
 from .models import Event, Invitation
-from .tasks import send_invitation_email
 
 User = get_user_model()
 
@@ -86,13 +84,9 @@ def create_invitation(*, event, email):
                     message=f"You have been invited to {event.title}.",
                 )
 
-            token = str(invitation.token)
-            event_title = event.title
-            recipient_email = email
-
             transaction.on_commit(
                 lambda invitation_id=invitation.pk: (
-                    send_invitation_email.delay(invitation_id)
+                    deliver_invitation_email(invitation_id)
                 )
             )
 

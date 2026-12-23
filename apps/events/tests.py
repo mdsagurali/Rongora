@@ -1,6 +1,7 @@
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core import mail
@@ -10,6 +11,7 @@ from django.utils import timezone
 
 from apps.catalog.models import Category, Product
 from apps.events.models import Event, Invitation
+from apps.events.email_service import deliver_invitation_email
 from apps.orders.models import Order
 from apps.notifications.models import Notification
 from apps.vendors.models import VendorProfile
@@ -269,6 +271,84 @@ class InvitationModelTests(TestCase):
 
 from rest_framework import status
 from rest_framework.test import APITestCase
+
+
+class InvitationEmailServiceTests(InvitationModelTests):
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        RONGORA_API_BASE_URL="https://api.example.com",
+    )
+    def test_successful_delivery_marks_email_as_sent(self):
+        invitation = self.create_invitation()
+
+        result = deliver_invitation_email(invitation.pk)
+
+        invitation.refresh_from_db()
+
+        self.assertEqual(result["status"], "sent")
+        self.assertEqual(invitation.email_status, Invitation.EmailStatus.SENT)
+        self.assertEqual(invitation.email_attempts, 1)
+        self.assertIsNotNone(invitation.email_sent_at)
+        self.assertIsNone(invitation.email_next_attempt_at)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_failed_delivery_schedules_retry(self):
+        invitation = self.create_invitation()
+
+        with patch(
+            "apps.events.email_service.send_mail",
+            side_effect=RuntimeError("SMTP unavailable"),
+        ):
+            result = deliver_invitation_email(invitation.pk)
+
+        invitation.refresh_from_db()
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(invitation.email_status, Invitation.EmailStatus.FAILED)
+        self.assertEqual(invitation.email_attempts, 1)
+        self.assertIn("SMTP unavailable", invitation.email_last_error)
+        self.assertIsNotNone(invitation.email_next_attempt_at)
+        self.assertGreater(
+            invitation.email_next_attempt_at,
+            timezone.now(),
+        )
+
+    def test_sent_invitation_is_not_sent_twice(self):
+        invitation = self.create_invitation(
+            email_status=Invitation.EmailStatus.SENT,
+            email_attempts=1,
+            email_sent_at=timezone.now(),
+        )
+
+        with patch("apps.events.email_service.send_mail") as mocked_send:
+            result = deliver_invitation_email(invitation.pk)
+
+        self.assertEqual(result["status"], "already_sent")
+        mocked_send.assert_not_called()
+
+    def test_sending_invitation_is_not_sent_concurrently(self):
+        invitation = self.create_invitation(
+            email_status=Invitation.EmailStatus.SENDING,
+            email_attempts=1,
+        )
+
+        with patch("apps.events.email_service.send_mail") as mocked_send:
+            result = deliver_invitation_email(invitation.pk)
+
+        self.assertEqual(result["status"], "already_sending")
+        mocked_send.assert_not_called()
+
+    def test_max_attempts_prevents_another_delivery(self):
+        invitation = self.create_invitation(
+            email_status=Invitation.EmailStatus.FAILED,
+            email_attempts=5,
+        )
+
+        with patch("apps.events.email_service.send_mail") as mocked_send:
+            result = deliver_invitation_email(invitation.pk)
+
+        self.assertEqual(result["status"], "max_attempts_reached")
+        mocked_send.assert_not_called()
 
 
 class EventAPITests(APITestCase):

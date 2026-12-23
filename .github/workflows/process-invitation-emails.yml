@@ -1,0 +1,85 @@
+name: Process Invitation Emails
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rongora-invitation-email-processor
+  cancel-in-progress: false
+
+jobs:
+  process-invitation-emails:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      SECRET_KEY: ${{ secrets.RONGORA_SECRET_KEY }}
+      DEBUG: "False"
+      ALLOWED_HOSTS: "localhost"
+
+      SSLCOMMERZ_STORE_ID: "unused-by-email-worker"
+      SSLCOMMERZ_STORE_PASSWORD: "unused-by-email-worker"
+      SSLCOMMERZ_IS_SANDBOX: ${{ vars.SSLCOMMERZ_IS_SANDBOX || 'true' }}
+
+      DB_NAME: ${{ secrets.DB_NAME }}
+      DB_USER: ${{ secrets.DB_USER }}
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      DB_HOST: ${{ secrets.DB_HOST }}
+      DB_PORT: ${{ secrets.DB_PORT }}
+      DB_SSLMODE: require
+
+      EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+      EMAIL_HOST: ${{ secrets.EMAIL_HOST }}
+      EMAIL_PORT: ${{ vars.EMAIL_PORT || '587' }}
+      EMAIL_HOST_USER: ${{ secrets.EMAIL_HOST_USER }}
+      EMAIL_HOST_PASSWORD: ${{ secrets.EMAIL_HOST_PASSWORD }}
+      EMAIL_USE_TLS: ${{ vars.EMAIL_USE_TLS || 'true' }}
+      EMAIL_USE_SSL: ${{ vars.EMAIL_USE_SSL || 'false' }}
+      EMAIL_TIMEOUT: "20"
+      DEFAULT_FROM_EMAIL: ${{ vars.DEFAULT_FROM_EMAIL || 'no-reply@rongora.com' }}
+
+      RONGORA_API_BASE_URL: ${{ vars.RONGORA_API_BASE_URL || 'https://rongora-api.onrender.com' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Validate required configuration
+        run: |
+          set -eu
+
+          : "${SECRET_KEY:?Missing RONGORA_SECRET_KEY}"
+
+          : "${DB_NAME:?Missing DB_NAME}"
+          : "${DB_USER:?Missing DB_USER}"
+          : "${DB_PASSWORD:?Missing DB_PASSWORD}"
+          : "${DB_HOST:?Missing DB_HOST}"
+          : "${DB_PORT:?Missing DB_PORT}"
+
+          : "${EMAIL_HOST:?Missing EMAIL_HOST}"
+          : "${EMAIL_HOST_USER:?Missing EMAIL_HOST_USER}"
+          : "${EMAIL_HOST_PASSWORD:?Missing EMAIL_HOST_PASSWORD}"
+
+          : "${RONGORA_API_BASE_URL:?Missing RONGORA_API_BASE_URL}"
+
+          echo "Required configuration is present."
+
+      - name: Run invitation email processor
+        run: python manage.py process_invitation_emails
