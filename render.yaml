@@ -7,7 +7,7 @@ services:
   branch: main
   repo: https://github.com/mdsagurali/Rongora.git
   buildCommand: ./build.sh
-  startCommand: daphne -b 0.0.0.0 -p $PORT config.asgi:application
+  startCommand: sh -c 'exec daphne -b 0.0.0.0 -p "${PORT:-10000}" config.asgi:application'
   autoDeploy: true
   envVars:
   - key: PYTHON_VERSION
