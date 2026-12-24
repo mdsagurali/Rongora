@@ -1,0 +1,63 @@
+name: Generate Monthly Vendor Statements
+
+on:
+  schedule:
+    - cron: "0 0 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rongora-monthly-vendor-statements
+  cancel-in-progress: false
+
+jobs:
+  generate-statements:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      SECRET_KEY: ${{ secrets.RONGORA_SECRET_KEY }}
+      DEBUG: "False"
+      ALLOWED_HOSTS: localhost
+
+      DB_NAME: ${{ secrets.DB_NAME }}
+      DB_USER: ${{ secrets.DB_USER }}
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      DB_HOST: ${{ secrets.DB_HOST }}
+      DB_PORT: ${{ secrets.DB_PORT }}
+      DB_SSLMODE: require
+
+      SSLCOMMERZ_STORE_ID: unused-by-statements
+      SSLCOMMERZ_STORE_PASSWORD: unused-by-statements
+      SSLCOMMERZ_IS_SANDBOX: "true"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Validate configuration
+        run: |
+          set -eu
+          : "${SECRET_KEY:?Missing RONGORA_SECRET_KEY}"
+          : "${DB_NAME:?Missing DB_NAME}"
+          : "${DB_USER:?Missing DB_USER}"
+          : "${DB_PASSWORD:?Missing DB_PASSWORD}"
+          : "${DB_HOST:?Missing DB_HOST}"
+          : "${DB_PORT:?Missing DB_PORT}"
+
+      - name: Generate vendor statements
+        run: python manage.py generate_vendor_statements

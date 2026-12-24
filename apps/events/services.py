@@ -4,7 +4,6 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.notifications.models import Notification
-from .email_service import deliver_invitation_email
 from .models import Event, Invitation
 
 User = get_user_model()
@@ -84,11 +83,7 @@ def create_invitation(*, event, email):
                     message=f"You have been invited to {event.title}.",
                 )
 
-            transaction.on_commit(
-                lambda invitation_id=invitation.pk: (
-                    deliver_invitation_email(invitation_id)
-                )
-            )
+            # GitHub Actions processes pending invitation emails.
 
     except IntegrityError:
         raise ValidationError(
