@@ -10,6 +10,7 @@ from rest_framework.test import APITestCase
 from .models import Order, OrderItem, ReturnRequest
 
 from decimal import Decimal
+from unittest.mock import patch
 
 from rest_framework.exceptions import ValidationError
 
@@ -625,3 +626,173 @@ class OrderServiceTests(APITestCase):
         self.assertEqual(response.status_code, 400)
 
 
+
+
+    def _create_return_request_for_workflow(self):
+        order = create_order(
+            user=self.customer,
+            delivery_method="pickup",
+            delivery_address="Dhaka, Bangladesh",
+            payment_verified=True,
+        )
+        order_item = order.items.first()
+
+        for new_status in (
+            OrderItem.Status.CONFIRMED,
+            OrderItem.Status.PROCESSING,
+            OrderItem.Status.SHIPPED,
+            OrderItem.Status.DELIVERED,
+        ):
+            update_order_item_status(
+                order_item=order_item,
+                new_status=new_status,
+            )
+
+        response = self.client.post(
+            "/api/orders/returns/",
+            {
+                "order_item": order_item.pk,
+                "reason": "Return workflow test.",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        return ReturnRequest.objects.get(pk=response.data["id"])
+
+    def _create_return_admin(self):
+        return User.objects.create_user(
+            email="return-admin@example.com",
+            password="TestPassword123!",
+            role=User.Role.ADMIN,
+            is_staff=True,
+        )
+
+    def test_admin_can_approve_receive_and_complete_return(self):
+        return_request = self._create_return_request_for_workflow()
+        admin = self._create_return_admin()
+        self.client.force_authenticate(user=admin)
+
+        review_response = self.client.post(
+            f"/api/orders/returns/{return_request.pk}/review/",
+            {"decision": "approved"},
+            format="json",
+        )
+        self.assertEqual(review_response.status_code, status.HTTP_200_OK)
+
+        return_request.refresh_from_db()
+        self.assertEqual(return_request.status, ReturnRequest.Status.APPROVED)
+        self.assertEqual(return_request.reviewed_by, admin)
+        self.assertIsNotNone(return_request.reviewed_at)
+
+        receive_response = self.client.post(
+            f"/api/orders/returns/{return_request.pk}/receive/",
+        )
+        self.assertEqual(receive_response.status_code, status.HTTP_200_OK)
+
+        return_request.refresh_from_db()
+        self.assertEqual(return_request.status, ReturnRequest.Status.RECEIVED)
+        self.assertEqual(return_request.received_by, admin)
+        self.assertIsNotNone(return_request.received_at)
+
+        with patch(
+            "apps.wallet.services.reverse_vendor_earning",
+            return_value={"created": False, "no_earning": True},
+        ) as reversal:
+            complete_response = self.client.post(
+                f"/api/orders/returns/{return_request.pk}/complete/",
+            )
+
+        self.assertEqual(complete_response.status_code, status.HTTP_200_OK)
+        reversal.assert_called_once()
+
+        return_request.refresh_from_db()
+        self.assertEqual(return_request.status, ReturnRequest.Status.COMPLETED)
+        self.assertEqual(return_request.completed_by, admin)
+        self.assertIsNotNone(return_request.completed_at)
+
+    def test_return_completion_rolls_back_if_wallet_reversal_fails(self):
+        return_request = self._create_return_request_for_workflow()
+        admin = self._create_return_admin()
+        self.client.force_authenticate(user=admin)
+
+        self.client.post(
+            f"/api/orders/returns/{return_request.pk}/review/",
+            {"decision": "approved"},
+            format="json",
+        )
+        self.client.post(
+            f"/api/orders/returns/{return_request.pk}/receive/",
+        )
+
+        return_request.refresh_from_db()
+        self.assertEqual(return_request.status, ReturnRequest.Status.RECEIVED)
+
+        with patch(
+            "apps.wallet.services.reverse_vendor_earning",
+            side_effect=ValidationError("Simulated ledger failure."),
+        ):
+            response = self.client.post(
+                f"/api/orders/returns/{return_request.pk}/complete/",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        return_request.refresh_from_db()
+        self.assertEqual(return_request.status, ReturnRequest.Status.RECEIVED)
+        self.assertIsNone(return_request.completed_at)
+        self.assertIsNone(return_request.completed_by_id)
+
+    def test_support_staff_cannot_review_return_requests(self):
+        return_request = self._create_return_request_for_workflow()
+
+        support_staff = User.objects.create_user(
+            email="return-support@example.com",
+            password="TestPassword123!",
+            role=User.Role.TECH_SUPPORT,
+            is_staff=True,
+        )
+        self.client.force_authenticate(user=support_staff)
+
+        response = self.client.post(
+            f"/api/orders/returns/{return_request.pk}/review/",
+            {"decision": "approved"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        return_request.refresh_from_db()
+        self.assertEqual(return_request.status, ReturnRequest.Status.PENDING)
+
+    def test_rejected_return_allows_customer_to_submit_new_request(self):
+        return_request = self._create_return_request_for_workflow()
+        admin = self._create_return_admin()
+        self.client.force_authenticate(user=admin)
+
+        response = self.client.post(
+            f"/api/orders/returns/{return_request.pk}/review/",
+            {"decision": "rejected"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        return_request.refresh_from_db()
+        self.assertEqual(return_request.status, ReturnRequest.Status.REJECTED)
+
+        self.client.force_authenticate(user=self.customer)
+        retry_response = self.client.post(
+            "/api/orders/returns/",
+            {
+                "order_item": return_request.order_item_id,
+                "reason": "Submitting a new request after rejection.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(retry_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            ReturnRequest.objects.filter(
+                order_item_id=return_request.order_item_id
+            ).count(),
+            2,
+        )

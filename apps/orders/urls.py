@@ -7,6 +7,9 @@ from .views import (
     VendorOrderItemStatusUpdateAPIView,
     ReturnRequestListCreateAPIView,
     ReturnRequestDetailAPIView,
+    ReturnRequestReviewAPIView,
+    ReturnRequestReceiveAPIView,
+    ReturnRequestCompleteAPIView,
 )
 
 urlpatterns = [
@@ -35,5 +38,20 @@ urlpatterns = [
         "returns/<int:pk>/",
         ReturnRequestDetailAPIView.as_view(),
         name="return-request-detail",
+    ),
+    path(
+        "returns/<int:pk>/review/",
+        ReturnRequestReviewAPIView.as_view(),
+        name="return-request-review",
+    ),
+    path(
+        "returns/<int:pk>/receive/",
+        ReturnRequestReceiveAPIView.as_view(),
+        name="return-request-receive",
+    ),
+    path(
+        "returns/<int:pk>/complete/",
+        ReturnRequestCompleteAPIView.as_view(),
+        name="return-request-complete",
     ),
 ]

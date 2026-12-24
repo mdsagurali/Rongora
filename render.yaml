@@ -1,0 +1,78 @@
+services:
+- type: web
+  name: rongora-api
+  runtime: python
+  plan: free
+  region: singapore
+  branch: main
+  repo: https://github.com/mdsagurali/Rongora.git
+  buildCommand: ./build.sh
+  startCommand: daphne -b 0.0.0.0 -p $PORT config.asgi:application
+  autoDeploy: true
+  envVars:
+  - key: PYTHON_VERSION
+    value: 3.12.3
+  - key: SECRET_KEY
+    generateValue: true
+  - key: DEBUG
+    value: 'False'
+  - key: ALLOWED_HOSTS
+    value: .onrender.com
+  - key: CSRF_TRUSTED_ORIGINS
+    value: https://*.onrender.com
+  - key: USE_X_FORWARDED_PROTO
+    value: 'True'
+  - key: SECURE_SSL_REDIRECT
+    value: 'True'
+  - key: SESSION_COOKIE_SECURE
+    value: 'True'
+  - key: CSRF_COOKIE_SECURE
+    value: 'True'
+  - key: DB_HOST
+    sync: false
+  - key: DB_NAME
+    sync: false
+  - key: DB_USER
+    sync: false
+  - key: DB_PASSWORD
+    sync: false
+  - key: DB_PORT
+    value: '5432'
+  - key: DB_SSLMODE
+    value: require
+  - key: DB_CONN_MAX_AGE
+    value: '60'
+  - key: REDIS_URL
+    sync: false
+  - key: SUPABASE_URL
+    sync: false
+  - key: SUPABASE_S3_ENDPOINT_URL
+    sync: false
+  - key: SUPABASE_S3_REGION
+    sync: false
+  - key: SUPABASE_S3_ACCESS_KEY_ID
+    sync: false
+  - key: SUPABASE_S3_SECRET_ACCESS_KEY
+    sync: false
+  - key: SUPABASE_PUBLIC_BUCKET
+    sync: false
+  - key: SUPABASE_PRIVATE_BUCKET
+    sync: false
+  - key: SSLCOMMERZ_STORE_ID
+    sync: false
+  - key: SSLCOMMERZ_STORE_PASSWORD
+    sync: false
+  - key: SSLCOMMERZ_IS_SANDBOX
+    value: 'True'
+  - key: SSLCOMMERZ_CALLBACK_BASE_URL
+    sync: false
+  - key: EMAIL_BACKEND
+    value: django.core.mail.backends.console.EmailBackend
+  - key: RONGORA_API_BASE_URL
+    value: https://rongora-api.onrender.com
+  - key: AI_API_KEY
+    value: ''
+  - key: AI_BASE_URL
+    value: https://api.openai.com/v1
+  - key: AI_MODEL
+    value: ''

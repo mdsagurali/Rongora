@@ -1,10 +1,13 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, date
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
+from rest_framework.test import APIClient
 
 
 from apps.catalog.models import Category, Product, Variant
@@ -21,6 +24,8 @@ from .services import (
     get_vendor_balance,
     generate_vendor_statement,
     reverse_vendor_earning,
+    review_withdrawal,
+    mark_withdrawal_paid,
 )
 
 
@@ -280,14 +285,14 @@ class WalletServiceTests(TestCase):
 
         self.assertEqual(Withdrawal.objects.count(), 0)
 
-    def test_approved_return_reverses_vendor_earning_and_commission(self):
+    def test_completed_return_reverses_vendor_earning_and_commission(self):
         create_vendor_earning(order_item=self.item)
 
         return_request = ReturnRequest.objects.create(
             order_item=self.item,
             user=self.customer,
             reason="Product return test",
-            status=ReturnRequest.Status.APPROVED,
+            status=ReturnRequest.Status.COMPLETED,
         )
 
         result = reverse_vendor_earning(
@@ -315,7 +320,7 @@ class WalletServiceTests(TestCase):
             order_item=self.item,
             user=self.customer,
             reason="Duplicate reversal test",
-            status=ReturnRequest.Status.APPROVED,
+            status=ReturnRequest.Status.COMPLETED,
         )
 
         first_result = reverse_vendor_earning(
@@ -355,7 +360,7 @@ class WalletServiceTests(TestCase):
             order_item=self.item,
             user=self.customer,
             reason="100 percent commission return",
-            status=ReturnRequest.Status.APPROVED,
+            status=ReturnRequest.Status.COMPLETED,
         )
 
         first = reverse_vendor_earning(return_request=return_request)
@@ -384,7 +389,7 @@ class WalletServiceTests(TestCase):
             order_item=self.item,
             user=self.customer,
             reason="Zero percent commission return",
-            status=ReturnRequest.Status.APPROVED,
+            status=ReturnRequest.Status.COMPLETED,
         )
 
         first = reverse_vendor_earning(return_request=return_request)
@@ -404,6 +409,362 @@ class WalletServiceTests(TestCase):
             get_item_financial_breakdown(self.item)
 
 
+    def create_wallet_admin(self, *, is_active=True):
+        return User.objects.create_user(
+            email=f"walletadmin{is_active}@example.com",
+            password="TestPassword123!",
+            role="admin",
+            is_staff=True,
+            is_active=is_active,
+        )
+
+    def create_approved_withdrawal(self):
+        now = timezone.now()
+        self.create_ledger_entry(
+            LedgerEntry.EntryType.SALE_CREDIT,
+            "95.00",
+            available_at=now - timedelta(hours=48),
+        )
+        return create_withdrawal_request(
+            vendor=self.vendor,
+            amount=Decimal("50.00"),
+        )
+
+    def test_manual_payout_requires_reference_and_records_ledger_debit(self):
+        admin = self.create_wallet_admin()
+        withdrawal = self.create_approved_withdrawal()
+
+        review_withdrawal(
+            withdrawal=withdrawal,
+            reviewer=admin,
+            approve=True,
+        )
+        withdrawal.refresh_from_db()
+        self.assertEqual(withdrawal.status, Withdrawal.Status.APPROVED)
+
+        with self.assertRaises(ValidationError):
+            mark_withdrawal_paid(
+                withdrawal=withdrawal,
+                reviewer=admin,
+                payout_reference="   ",
+            )
+
+        withdrawal.refresh_from_db()
+        self.assertEqual(withdrawal.status, Withdrawal.Status.APPROVED)
+        self.assertFalse(
+            LedgerEntry.objects.filter(
+                withdrawal=withdrawal,
+                entry_type=LedgerEntry.EntryType.WITHDRAWAL_DEBIT,
+            ).exists()
+        )
+
+        paid = mark_withdrawal_paid(
+            withdrawal=withdrawal,
+            reviewer=admin,
+            payout_reference="BKASH-TXN-20261223-001",
+        )
+
+        self.assertEqual(paid.status, Withdrawal.Status.PAID)
+        self.assertEqual(
+            paid.payout_reference,
+            "BKASH-TXN-20261223-001",
+        )
+        self.assertIsNotNone(paid.paid_at)
+
+        debit = LedgerEntry.objects.get(
+            withdrawal=withdrawal,
+            entry_type=LedgerEntry.EntryType.WITHDRAWAL_DEBIT,
+        )
+        self.assertEqual(debit.amount, Decimal("50.00"))
+        self.assertEqual(
+            LedgerEntry.objects.filter(
+                withdrawal=withdrawal,
+                entry_type=LedgerEntry.EntryType.WITHDRAWAL_DEBIT,
+            ).count(),
+            1,
+        )
+
+        with self.assertRaises(ValidationError):
+            mark_withdrawal_paid(
+                withdrawal=withdrawal,
+                reviewer=admin,
+                payout_reference="BKASH-TXN-DUPLICATE",
+            )
+
+        self.assertEqual(
+            LedgerEntry.objects.filter(
+                withdrawal=withdrawal,
+                entry_type=LedgerEntry.EntryType.WITHDRAWAL_DEBIT,
+            ).count(),
+            1,
+        )
+
+    def test_inactive_admin_cannot_review_or_pay_withdrawal(self):
+        inactive_admin = self.create_wallet_admin(is_active=False)
+        withdrawal = self.create_approved_withdrawal()
+
+        with self.assertRaises(ValidationError):
+            review_withdrawal(
+                withdrawal=withdrawal,
+                reviewer=inactive_admin,
+                approve=True,
+            )
+
+        admin = self.create_wallet_admin(is_active=True)
+        review_withdrawal(
+            withdrawal=withdrawal,
+            reviewer=admin,
+            approve=True,
+        )
+
+        with self.assertRaises(ValidationError):
+            mark_withdrawal_paid(
+                withdrawal=withdrawal,
+                reviewer=inactive_admin,
+                payout_reference="BANK-TXN-001",
+            )
+
+        withdrawal.refresh_from_db()
+        self.assertEqual(withdrawal.status, Withdrawal.Status.APPROVED)
+        self.assertFalse(
+            LedgerEntry.objects.filter(
+                withdrawal=withdrawal,
+                entry_type=LedgerEntry.EntryType.WITHDRAWAL_DEBIT,
+            ).exists()
+        )
+
+    def test_admin_payout_api_requires_reference_and_prevents_duplicate_payment(self):
+        admin = self.create_wallet_admin()
+        withdrawal = self.create_approved_withdrawal()
+
+        review_withdrawal(
+            withdrawal=withdrawal,
+            reviewer=admin,
+            approve=True,
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=admin)
+
+        url = reverse(
+            "wallet-admin-withdrawal-pay",
+            kwargs={"pk": withdrawal.pk},
+        )
+
+        missing_reference = client.post(url, {}, format="json")
+        self.assertEqual(missing_reference.status_code, 400)
+
+        blank_reference = client.post(
+            url,
+            {"payout_reference": "   "},
+            format="json",
+        )
+        self.assertEqual(blank_reference.status_code, 400)
+
+        response = client.post(
+            url,
+            {"payout_reference": "BKASH-API-TXN-001"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["status"], Withdrawal.Status.PAID)
+        self.assertEqual(
+            response.data["payout_reference"],
+            "BKASH-API-TXN-001",
+        )
+
+        duplicate = client.post(
+            url,
+            {"payout_reference": "BKASH-API-TXN-002"},
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400)
+
+        self.assertEqual(
+            LedgerEntry.objects.filter(
+                withdrawal=withdrawal,
+                entry_type=LedgerEntry.EntryType.WITHDRAWAL_DEBIT,
+            ).count(),
+            1,
+        )
+
+    def test_admin_wallet_api_rejects_inactive_and_non_admin_staff(self):
+        withdrawal = self.create_approved_withdrawal()
+
+        inactive_admin = self.create_wallet_admin(is_active=False)
+        manager = User.objects.create_user(
+            email="walletmanager@example.com",
+            password="TestPassword123!",
+            role="manager",
+            is_staff=True,
+            is_active=True,
+        )
+
+        url = reverse(
+            "wallet-admin-withdrawal-pay",
+            kwargs={"pk": withdrawal.pk},
+        )
+
+        client = APIClient()
+
+        for user in (inactive_admin, manager):
+            client.force_authenticate(user=user)
+            response = client.post(
+                url,
+                {"payout_reference": "BANK-TXN-001"},
+                format="json",
+            )
+            self.assertEqual(response.status_code, 403)
+
+        withdrawal.refresh_from_db()
+        self.assertEqual(withdrawal.status, Withdrawal.Status.PENDING)
+        self.assertFalse(
+            LedgerEntry.objects.filter(
+                withdrawal=withdrawal,
+                entry_type=LedgerEntry.EntryType.WITHDRAWAL_DEBIT,
+            ).exists()
+        )
+
+    def test_vendor_cannot_access_another_vendors_withdrawal(self):
+        withdrawal = self.create_approved_withdrawal()
+
+        another_vendor_user = User.objects.create_user(
+            email="anotherwalletvendor@example.com",
+            password="TestPassword123!",
+            role="vendor",
+        )
+        VendorProfile.objects.create(
+            user=another_vendor_user,
+            business_name="Another Wallet Vendor",
+            application_status=VendorProfile.ApplicationStatus.APPROVED,
+            kyc_status=VendorProfile.KYCStatus.VERIFIED,
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=another_vendor_user)
+
+        detail_url = reverse(
+            "wallet-withdrawal-detail",
+            kwargs={"pk": withdrawal.pk},
+        )
+        response = client.get(detail_url)
+        self.assertEqual(response.status_code, 404)
+
+        admin_list_url = reverse("wallet-admin-withdrawals")
+        response = client.get(admin_list_url)
+        self.assertEqual(response.status_code, 403)
+
+    def test_vendor_statement_api_only_returns_own_statements(self):
+        another_user = User.objects.create_user(
+            email="otherstatementvendor@example.com",
+            password="TestPassword123!",
+            role="vendor",
+        )
+        another_vendor = VendorProfile.objects.create(
+            user=another_user,
+            business_name="Other Statement Vendor",
+            application_status=VendorProfile.ApplicationStatus.APPROVED,
+            kyc_status=VendorProfile.KYCStatus.VERIFIED,
+        )
+
+        own_statement = Statement.objects.create(
+            vendor=self.vendor,
+            period_start=date(2026, 11, 1),
+            period_end=date(2026, 11, 30),
+            sales_earnings=Decimal("100.00"),
+            closing_balance=Decimal("95.00"),
+        )
+        other_statement = Statement.objects.create(
+            vendor=another_vendor,
+            period_start=date(2026, 11, 1),
+            period_end=date(2026, 11, 30),
+            sales_earnings=Decimal("500.00"),
+            closing_balance=Decimal("475.00"),
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.vendor_user)
+
+        response = client.get(reverse("wallet-statements"))
+
+        self.assertEqual(response.status_code, 200)
+
+        payload = response.data
+        if isinstance(payload, dict) and "results" in payload:
+            payload = payload["results"]
+
+        returned_ids = {item["id"] for item in payload}
+        self.assertIn(own_statement.pk, returned_ids)
+        self.assertNotIn(other_statement.pk, returned_ids)
+
+        returned_vendor_names = {
+            item["vendor_name"] for item in payload
+        }
+        self.assertEqual(returned_vendor_names, {self.vendor.business_name})
+
+    def test_non_vendor_and_anonymous_cannot_access_statements(self):
+        url = reverse("wallet-statements")
+
+        client = APIClient()
+        client.force_authenticate(user=self.customer)
+        response = client.get(url)
+        self.assertEqual(response.status_code, 403)
+
+        client.force_authenticate(user=None)
+        response = client.get(url)
+        self.assertEqual(response.status_code, 401)
+
+    def test_statement_uses_dhaka_calendar_month_boundaries(self):
+        utc = ZoneInfo("UTC")
+
+        # Dhaka November starts at 2026-10-31 18:00 UTC.
+        before_start = self.create_ledger_entry(
+            LedgerEntry.EntryType.SALE_CREDIT,
+            "10.00",
+        )
+        at_start = self.create_ledger_entry(
+            LedgerEntry.EntryType.SALE_CREDIT,
+            "20.00",
+        )
+        before_end = self.create_ledger_entry(
+            LedgerEntry.EntryType.SALE_CREDIT,
+            "30.00",
+        )
+        at_end = self.create_ledger_entry(
+            LedgerEntry.EntryType.SALE_CREDIT,
+            "40.00",
+        )
+
+        LedgerEntry.objects.filter(pk=before_start.pk).update(
+            created_at=datetime(2026, 10, 31, 17, 59, 59, tzinfo=utc),
+        )
+        LedgerEntry.objects.filter(pk=at_start.pk).update(
+            created_at=datetime(2026, 10, 31, 18, 0, 0, tzinfo=utc),
+        )
+        LedgerEntry.objects.filter(pk=before_end.pk).update(
+            created_at=datetime(2026, 11, 30, 17, 59, 59, tzinfo=utc),
+        )
+        LedgerEntry.objects.filter(pk=at_end.pk).update(
+            created_at=datetime(2026, 11, 30, 18, 0, 0, tzinfo=utc),
+        )
+
+        result = generate_vendor_statement(
+            vendor=self.vendor,
+            period_start=date(2026, 11, 1),
+            period_end=date(2026, 11, 30),
+        )
+
+        statement = result["statement"]
+
+        # Before the Dhaka month belongs to opening balance.
+        self.assertEqual(statement.opening_balance, Decimal("10.00"))
+
+        # Start boundary and final second are included.
+        self.assertEqual(statement.sales_earnings, Decimal("50.00"))
+
+        # The next month's exact first moment is excluded.
+        self.assertEqual(statement.closing_balance, Decimal("60.00"))
+
     def test_statement_records_gross_sales_commission_and_return(self):
         create_vendor_earning(order_item=self.item)
 
@@ -411,7 +772,7 @@ class WalletServiceTests(TestCase):
             order_item=self.item,
             user=self.customer,
             reason="Statement return",
-            status=ReturnRequest.Status.APPROVED,
+            status=ReturnRequest.Status.COMPLETED,
         )
         reverse_vendor_earning(return_request=return_request)
 

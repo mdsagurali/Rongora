@@ -795,16 +795,17 @@ class CustomDesignDeliveryIntegrationTests(TestCase):
                 role=User.Role.CUSTOMER,
             )
 
-            client.force_authenticate(user=unrelated_customer)
-            denied = client.get(
-                f"/api/custom-design/requests/{self.custom_request.pk}/reference-image/"
+            url = (
+                f"/api/custom-design/requests/"
+                f"{self.custom_request.pk}/reference-image/"
             )
+
+            client.force_authenticate(user=unrelated_customer)
+            denied = client.get(url)
             self.assertEqual(denied.status_code, 404)
 
             client.force_authenticate(user=self.customer)
-            allowed = client.get(
-                f"/api/custom-design/requests/{self.custom_request.pk}/reference-image/"
-            )
+            allowed = client.get(url)
             self.assertEqual(allowed.status_code, 200)
             self.assertEqual(
                 allowed["Cache-Control"],
@@ -814,6 +815,55 @@ class CustomDesignDeliveryIntegrationTests(TestCase):
                 allowed["X-Content-Type-Options"],
                 "nosniff",
             )
-            allowed.close()
+            downloaded_content = b"".join(allowed.streaming_content)
+            self.assertEqual(
+                downloaded_content,
+                b"private-test-image-content",
+            )
+        finally:
+            self.custom_request.reference_image.storage.delete(stored_name)
+
+    def test_assigned_vendor_can_download_but_other_vendor_cannot(self):
+        from django.core.files.base import ContentFile
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        self.custom_request.reference_image.save(
+            "vendor-access-test.jpg",
+            ContentFile(b"private-vendor-test-image"),
+            save=True,
+        )
+        stored_name = self.custom_request.reference_image.name
+
+        other_user = User.objects.create_user(
+            email="unassigned-custom-vendor@example.com",
+            password="TestPass123!",
+            role=User.Role.VENDOR,
+        )
+        VendorProfile.objects.create(
+            user=other_user,
+            business_name="Unassigned Vendor",
+            application_status=VendorProfile.ApplicationStatus.APPROVED,
+            kyc_status=VendorProfile.KYCStatus.VERIFIED,
+        )
+
+        url = (
+            f"/api/custom-design/requests/"
+            f"{self.custom_request.pk}/reference-image/"
+        )
+
+        try:
+            client.force_authenticate(user=self.vendor_user)
+            allowed = client.get(url)
+            self.assertEqual(allowed.status_code, 200)
+            downloaded_content = b"".join(allowed.streaming_content)
+            self.assertEqual(
+                downloaded_content,
+                b"private-vendor-test-image",
+            )
+
+            client.force_authenticate(user=other_user)
+            denied = client.get(url)
+            self.assertEqual(denied.status_code, 404)
         finally:
             self.custom_request.reference_image.storage.delete(stored_name)

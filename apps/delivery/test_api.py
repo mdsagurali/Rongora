@@ -274,6 +274,59 @@ class DeliveryAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
+    def test_driver_cannot_download_another_drivers_document_by_profile_id(self):
+        from django.core.files.base import ContentFile
+
+        own_profile = self.create_application()
+        self.approve_and_verify(own_profile)
+
+        other_user = User.objects.create_user(
+            email="other-driver-document@example.com",
+            password="TestPass123!",
+            role=User.Role.DRIVER,
+        )
+
+        other_profile = DriverProfile.objects.create(
+            user=other_user,
+            profile_photo="",
+            nid_front="",
+            nid_back="",
+            driving_license="",
+            vehicle_document="",
+            vehicle_type="Motorcycle",
+            vehicle_registration_number="OTHER-DRIVER-TEST-001",
+            application_status=DriverProfile.ApplicationStatus.APPROVED,
+            kyc_status=DriverProfile.KYCStatus.VERIFIED,
+        )
+
+        other_profile.nid_front.save(
+            "other-driver-nid.jpg",
+            ContentFile(b"OTHER-DRIVER-SECRET"),
+            save=True,
+        )
+
+        own_profile.nid_front.open("rb")
+        own_content = own_profile.nid_front.read()
+        own_profile.nid_front.close()
+
+        self.client.force_authenticate(user=self.customer)
+        response = self.client.get(
+            reverse(
+                "driver-document-download",
+                kwargs={"document_type": "nid_front"},
+            ),
+            {"profile_id": other_profile.pk},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        downloaded_content = b"".join(response.streaming_content)
+
+        self.assertEqual(downloaded_content, own_content)
+        self.assertNotEqual(
+            downloaded_content,
+            b"OTHER-DRIVER-SECRET",
+        )
+
     def test_unknown_document_type_returns_404(self):
         profile = self.create_application()
         self.client.force_authenticate(user=self.admin)

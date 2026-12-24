@@ -2,6 +2,7 @@ import sys
 from ssl import CERT_REQUIRED
 from pathlib import Path
 import environ
+from celery.schedules import crontab
 
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -361,7 +362,11 @@ CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels_redis.core.RedisChannelLayer",
         "CONFIG": {
-            "hosts": [env("REDIS_URL", default="redis://127.0.0.1:6379/0")],
+            "hosts": [
+                configure_redis_tls(
+                    env("REDIS_URL", default="redis://127.0.0.1:6379/0")
+                )
+            ],
         },
     },
 }
@@ -472,5 +477,25 @@ SPECTACULAR_SETTINGS = {
             ("rejected", "Rejected"),
             ("cancelled", "Cancelled"),
         ],
+    },
+}
+
+
+# Monthly vendor statements.
+# Celery timezone is UTC. 00:00 UTC on day 1 = 06:00 Bangladesh time.
+
+CELERY_BEAT_SCHEDULE = {
+    "generate-monthly-vendor-statements": {
+        "task": "apps.wallet.tasks.generate_monthly_vendor_statements_task",
+        "schedule": crontab(
+            day_of_month=1,
+            hour=0,
+            minute=0,
+        ),
+    },
+    # Release expired checkout inventory every five minutes.
+    "release-expired-stock-reservations": {
+        "task": "apps.payments.tasks.release_expired_stock_reservations_task",
+        "schedule": crontab(minute="*/5"),
     },
 }

@@ -61,12 +61,34 @@ class ReturnRequestAdmin(admin.ModelAdmin):
         "user",
         "status",
         "reviewed_by",
+        "received_by",
+        "completed_by",
         "created_at",
     )
     list_filter = ("status", "created_at")
     search_fields = (
         "user__email",
         "order_item__product_name",
+        "order_item__order__order_number",
     )
-    readonly_fields = ("created_at", "updated_at")
+    readonly_fields = (
+        "order_item",
+        "user",
+        "reason",
+        "status",
+        "reviewed_by",
+        "reviewed_at",
+        "received_by",
+        "received_at",
+        "completed_by",
+        "completed_at",
+        "created_at",
+        "updated_at",
+    )
+    actions = None
 
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

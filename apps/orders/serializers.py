@@ -2,7 +2,7 @@ from datetime import timedelta
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import Order, OrderItem, ReturnRequest
+from apps.orders.models import Order, OrderItem, ReturnRequest
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
@@ -59,51 +59,39 @@ class ReturnRequestSerializer(serializers.ModelSerializer):
             "status",
             "reviewed_by",
             "reviewed_at",
+            "received_by",
+            "received_at",
+            "completed_by",
+            "completed_at",
             "created_at",
+            "updated_at",
         )
         read_only_fields = (
             "id",
             "status",
             "reviewed_by",
             "reviewed_at",
+            "received_by",
+            "received_at",
+            "completed_by",
+            "completed_at",
             "created_at",
+            "updated_at",
         )
 
-    def validate_order_item(self, order_item):
+    def create(self, validated_data):
+        from .return_services import create_return_request
+
         request = self.context["request"]
 
-        if order_item.order.user != request.user:
-            raise serializers.ValidationError(
-                "You can only request a return for your own order."
-            )
+        return create_return_request(
+            user=request.user,
+            order_item_id=validated_data["order_item"].pk,
+            reason=validated_data["reason"],
+        )
 
-        if order_item.status != OrderItem.Status.DELIVERED:
-            raise serializers.ValidationError(
-                "A return can only be requested for delivered items."
-            )
 
-        if not order_item.delivered_at:
-            raise serializers.ValidationError(
-                "Delivery timestamp is unavailable for this item."
-            )
-
-        deadline = order_item.delivered_at + timedelta(days=7)
-
-        if timezone.now() > deadline:
-            raise serializers.ValidationError(
-                "The 7-day return window has expired."
-            )
-
-        if order_item.return_requests.filter(
-            status__in=[
-                ReturnRequest.Status.PENDING,
-                ReturnRequest.Status.APPROVED,
-                ReturnRequest.Status.RECEIVED,
-                ReturnRequest.Status.COMPLETED,
-            ]
-        ).exists():
-            raise serializers.ValidationError(
-                "A return request already exists for this item."
-            )
-
-        return order_item
+class ReturnRequestReviewSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(
+        choices=("approved", "rejected"),
+    )

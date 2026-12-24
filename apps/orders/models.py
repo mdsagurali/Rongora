@@ -169,5 +169,40 @@ class ReturnRequest(BaseModel):
     )
     reviewed_at = models.DateTimeField(null=True, blank=True)
 
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="received_return_requests",
+    )
+    received_at = models.DateTimeField(null=True, blank=True)
+
+    completed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="completed_return_requests",
+    )
+    completed_at = models.DateTimeField(null=True, blank=True)
+
     def __str__(self):
         return f"Return - {self.order_item.order.order_number}"
+
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["order_item"],
+                condition=models.Q(
+                    status__in=[
+                        "pending",
+                        "approved",
+                        "received",
+                        "completed",
+                    ]
+                ),
+                name="unique_active_return_per_order_item",
+            ),
+        ]

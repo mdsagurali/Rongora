@@ -79,10 +79,10 @@ class WithdrawalReviewSerializer(serializers.Serializer):
 
 class WithdrawalPaySerializer(serializers.Serializer):
     payout_reference = serializers.CharField(
-        required=False,
-        allow_blank=True,
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
         max_length=150,
-        default="",
     )
 
 

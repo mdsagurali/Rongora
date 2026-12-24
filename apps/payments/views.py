@@ -1,6 +1,5 @@
 from decimal import Decimal
 from urllib.parse import urlparse
-from drf_spectacular.types import OpenApiTypes
 
 from django.conf import settings
 from django.db import transaction
@@ -472,3 +471,153 @@ class SSLCommerzIPNAPIView(SSLCommerzCallbackBaseAPIView):
             )
 
         return self.result_response(payment, result)
+
+
+
+from .models import Refund
+from .serializers import (
+    RefundSerializer,
+    RefundRequestSerializer,
+    RefundReviewSerializer,
+)
+from .refund_services import (
+    create_refund_request,
+    approve_refund,
+    reject_refund,
+    reconcile_refund,
+    _is_admin as _is_refund_admin,
+)
+
+
+class RefundListCreateAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        operation_id="payments_refund_list",
+        responses={200: RefundSerializer(many=True)},
+    )
+    def get(self, request):
+        if _is_refund_admin(request.user):
+            queryset = Refund.objects.all()
+        elif (
+            request.user.is_active
+            and request.user.role == "customer"
+        ):
+            queryset = Refund.objects.filter(
+                payment__user=request.user
+            )
+        else:
+            return Response(
+                {"detail": "You cannot access refunds."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        queryset = queryset.select_related(
+            "payment",
+            "return_request",
+            "reviewed_by",
+        ).order_by("-created_at")
+
+        return Response(RefundSerializer(queryset, many=True).data)
+
+    @extend_schema(
+        operation_id="payments_refund_create",
+        request=RefundRequestSerializer,
+        responses={201: RefundSerializer},
+    )
+    def post(self, request):
+        serializer = RefundRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        refund = create_refund_request(
+            user=request.user,
+            return_request_id=serializer.validated_data[
+                "return_request_id"
+            ],
+        )
+
+        return Response(
+            RefundSerializer(refund).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class RefundDetailAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        operation_id="payments_refund_detail",
+        responses={200: RefundSerializer},
+    )
+    def get(self, request, pk):
+        refund = get_object_or_404(
+            Refund.objects.select_related(
+                "payment",
+                "return_request",
+                "reviewed_by",
+            ),
+            pk=pk,
+        )
+
+        if not (
+            _is_refund_admin(request.user)
+            or (
+                request.user.is_active
+                and request.user.role == "customer"
+                and refund.payment.user_id == request.user.pk
+            )
+        ):
+            return Response(
+                {"detail": "You cannot access this refund."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        return Response(RefundSerializer(refund).data)
+
+
+class RefundReviewAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        operation_id="payments_refund_review",
+        request=RefundReviewSerializer,
+        responses={200: RefundSerializer},
+    )
+    def post(self, request, pk):
+        serializer = RefundReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = serializer.validated_data
+
+        if data["decision"] == "approve":
+            refund = approve_refund(
+                refund_id=pk,
+                reviewer=request.user,
+            )
+        else:
+            refund = reject_refund(
+                refund_id=pk,
+                reviewer=request.user,
+                reason=data.get("reason", ""),
+            )
+
+        refund.refresh_from_db()
+
+        return Response(RefundSerializer(refund).data)
+
+
+class RefundReconcileAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        operation_id="payments_refund_reconcile",
+        request=None,
+        responses={200: RefundSerializer},
+    )
+    def post(self, request, pk):
+        refund = reconcile_refund(
+            refund_id=pk,
+            actor=request.user,
+        )
+
+        return Response(RefundSerializer(refund).data)

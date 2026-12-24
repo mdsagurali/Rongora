@@ -51,3 +51,55 @@ class EventCheckoutSerializer(CheckoutSerializer):
     invitation_token = serializers.UUIDField()
     variant_id = serializers.IntegerField(min_value=1)
     quantity = serializers.IntegerField(min_value=1, max_value=99)
+
+
+
+from .models import Refund
+
+
+class RefundRequestSerializer(serializers.Serializer):
+    return_request_id = serializers.IntegerField(min_value=1)
+
+
+class RefundReviewSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(
+        choices=("approve", "reject")
+    )
+    reason = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=5000,
+    )
+
+
+class RefundSerializer(serializers.ModelSerializer):
+    transaction_id = serializers.CharField(
+        source="payment.transaction_id",
+        read_only=True,
+    )
+    return_request_id = serializers.IntegerField(
+
+        read_only=True,
+    )
+
+    class Meta:
+        model = Refund
+        fields = (
+            "id",
+            "payment",
+            "transaction_id",
+            "return_request_id",
+            "amount",
+            "reason",
+            "status",
+            "refund_trans_id",
+            "gateway_status",
+            "gateway_refund_id",
+            "failure_reason",
+            "reviewed_by",
+            "reviewed_at",
+            "processed_at",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields

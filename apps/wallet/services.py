@@ -1,5 +1,7 @@
+import logging
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.db.models import Sum
@@ -15,6 +17,7 @@ from .models import LedgerEntry, Withdrawal, Statement
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
+STATEMENT_TIMEZONE = ZoneInfo("Asia/Dhaka")
 
 
 def money(value):
@@ -340,8 +343,13 @@ def review_withdrawal(*, withdrawal, reviewer, approve, rejection_reason=""):
     if locked_withdrawal.status != Withdrawal.Status.PENDING:
         raise ValidationError("Only pending withdrawals can be reviewed.")
 
-    if not reviewer.is_staff or reviewer.role != "admin":
-        raise ValidationError("Only admin staff can review withdrawals.")
+    if (
+        not reviewer.is_authenticated
+        or not reviewer.is_active
+        or not reviewer.is_staff
+        or reviewer.role != "admin"
+    ):
+        raise ValidationError("Only active admin staff can review withdrawals.")
 
     locked_withdrawal.reviewed_by = reviewer
     locked_withdrawal.reviewed_at = timezone.now()
@@ -384,11 +392,25 @@ def mark_withdrawal_paid(*, withdrawal, reviewer, payout_reference=""):
         pk=withdrawal.pk
     )
 
-    if not reviewer.is_staff or reviewer.role != "admin":
-        raise ValidationError("Only admin staff can mark withdrawals as paid.")
+    if (
+        not reviewer.is_authenticated
+        or not reviewer.is_active
+        or not reviewer.is_staff
+        or reviewer.role != "admin"
+    ):
+        raise ValidationError("Only active admin staff can mark withdrawals as paid.")
 
     if locked_withdrawal.status != Withdrawal.Status.APPROVED:
         raise ValidationError("Only approved withdrawals can be paid.")
+
+    payout_reference = (payout_reference or "").strip()
+    if not payout_reference:
+        raise ValidationError(
+            "A payout transaction reference is required before marking a withdrawal as paid."
+        )
+
+    if len(payout_reference) > 150:
+        raise ValidationError("Payout reference cannot exceed 150 characters.")
 
     balance = get_vendor_balance(vendor=vendor)
 
@@ -429,7 +451,8 @@ def mark_withdrawal_paid(*, withdrawal, reviewer, payout_reference=""):
 @transaction.atomic
 def reverse_vendor_earning(*, return_request):
     """
-    Reverse vendor earning and platform commission for an approved return.
+    Reverse vendor earning and platform commission only after a return
+    has been received, inspected, and completed.
     Handles 0% and 100% commission configurations idempotently.
     """
     vendor_id = ReturnRequest.objects.values_list(
@@ -449,11 +472,10 @@ def reverse_vendor_earning(*, return_request):
         .get(pk=return_request.pk)
     )
 
-    if locked_return.status not in [
-        ReturnRequest.Status.APPROVED,
-        ReturnRequest.Status.COMPLETED,
-    ]:
-        raise ValidationError("Only approved returns can be reversed.")
+    if locked_return.status != ReturnRequest.Status.COMPLETED:
+        raise ValidationError(
+            "Vendor earning can only be reversed for completed returns."
+        )
 
     order_item = locked_return.order_item
 
@@ -607,15 +629,28 @@ def generate_vendor_statement(*, vendor, period_start, period_end):
             "statement": existing,
         }
 
+    # Statement dates follow Bangladesh calendar time, not UTC dates.
+    # Use an inclusive local start and exclusive next-day boundary.
+    period_start_at = datetime.combine(
+        period_start,
+        time.min,
+        tzinfo=STATEMENT_TIMEZONE,
+    )
+    period_end_exclusive = datetime.combine(
+        period_end + timedelta(days=1),
+        time.min,
+        tzinfo=STATEMENT_TIMEZONE,
+    )
+
     entries = LedgerEntry.objects.filter(vendor=locked_vendor)
 
     previous_entries = entries.filter(
-        created_at__date__lt=period_start,
+        created_at__lt=period_start_at,
     )
 
     period_entries = entries.filter(
-        created_at__date__gte=period_start,
-        created_at__date__lte=period_end,
+        created_at__gte=period_start_at,
+        created_at__lt=period_end_exclusive,
     )
 
     def total(queryset, entry_type):
@@ -678,3 +713,90 @@ def generate_vendor_statement(*, vendor, period_start, period_end):
         "created": True,
         "statement": statement,
     }
+
+
+# Monthly vendor statement orchestration.
+logger = logging.getLogger(__name__)
+
+def get_previous_statement_period(reference_date=None):
+    """
+    Return the previous calendar month's inclusive date range.
+
+    The default reference date uses Bangladesh local time, independently
+    of Django's UTC timezone configuration.
+    """
+    if reference_date is None:
+        reference_date = timezone.now().astimezone(
+            STATEMENT_TIMEZONE
+        ).date()
+
+    if not isinstance(reference_date, date):
+        raise ValueError("reference_date must be a date.")
+
+    current_month_start = reference_date.replace(day=1)
+    period_end = current_month_start - timedelta(days=1)
+    period_start = period_end.replace(day=1)
+
+    return period_start, period_end
+
+
+def generate_vendor_statements_for_period(
+    *,
+    period_start,
+    period_end,
+    dry_run=False,
+):
+    """
+    Generate statements for every approved and KYC-verified vendor.
+
+    Each vendor is processed independently. A failure for one vendor
+    does not roll back statements already generated for other vendors.
+    """
+    if period_start > period_end:
+        raise ValueError("Invalid statement period.")
+
+    vendors = VendorProfile.objects.filter(
+        application_status=VendorProfile.ApplicationStatus.APPROVED,
+        kyc_status=VendorProfile.KYCStatus.VERIFIED,
+    ).order_by("pk")
+
+    result = {
+        "period_start": period_start.isoformat(),
+        "period_end": period_end.isoformat(),
+        "eligible": vendors.count(),
+        "created": 0,
+        "existing": 0,
+        "failed": 0,
+        "dry_run": bool(dry_run),
+        "errors": [],
+    }
+
+    if dry_run:
+        return result
+
+    for vendor in vendors.iterator():
+        try:
+            statement_result = generate_vendor_statement(
+                vendor=vendor,
+                period_start=period_start,
+                period_end=period_end,
+            )
+
+            if statement_result["created"]:
+                result["created"] += 1
+            else:
+                result["existing"] += 1
+
+        except Exception as exc:
+            result["failed"] += 1
+            result["errors"].append({
+                "vendor_id": vendor.pk,
+                "business_name": vendor.business_name,
+                "error": str(exc),
+            })
+            logger.exception(
+                "Monthly statement generation failed for vendor_id=%s",
+                vendor.pk,
+            )
+
+    return result

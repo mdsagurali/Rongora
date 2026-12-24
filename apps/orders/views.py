@@ -1,18 +1,29 @@
-from rest_framework import generics
+from rest_framework import generics, status
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
+from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import serializers
 
 from .models import Order, OrderItem, ReturnRequest
 from .serializers import (
     OrderSerializer,
     OrderItemSerializer,
     ReturnRequestSerializer,
+    ReturnRequestReviewSerializer,
+)
+
+from .return_services import (
+    review_return_request,
+    receive_return_request,
+    complete_return_request,
 )
 from .permissions import (
     IsOrderOwnerOrStaff,
     IsOrderItemOwnerOrVendor,
     IsReturnRequestOwnerOrStaff,
+    is_active_admin,
 )
 from .services import update_order_item_status
 
@@ -40,7 +51,7 @@ class OrderDetailAPIView(generics.RetrieveAPIView):
     def get_queryset(self):
         queryset = Order.objects.prefetch_related("items")
 
-        if self.request.user.is_staff:
+        if is_active_admin(self.request.user):
             return queryset
 
         return queryset.filter(user=self.request.user)
@@ -114,16 +125,21 @@ class ReturnRequestListCreateAPIView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         queryset = ReturnRequest.objects.select_related(
-            "order_item", "user", "reviewed_by"
+            "order_item",
+            "user",
+            "reviewed_by",
+            "received_by",
+            "completed_by",
         ).order_by("-created_at")
 
-        if self.request.user.is_staff:
+        if is_active_admin(self.request.user):
             return queryset
 
         return queryset.filter(user=self.request.user)
 
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        serializer.save()
+
 
 
 class ReturnRequestDetailAPIView(generics.RetrieveAPIView):
@@ -135,10 +151,116 @@ class ReturnRequestDetailAPIView(generics.RetrieveAPIView):
 
     def get_queryset(self):
         queryset = ReturnRequest.objects.select_related(
-            "order_item", "user", "reviewed_by"
+            "order_item",
+            "user",
+            "reviewed_by",
+            "received_by",
+            "completed_by",
         )
 
-        if self.request.user.is_staff:
+        if is_active_admin(self.request.user):
             return queryset
 
         return queryset.filter(user=self.request.user)
+
+
+class ReturnAdminAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def require_admin(self, request):
+        if not is_active_admin(request.user):
+            raise PermissionDenied(
+                "Only active administrators can perform this action."
+            )
+
+
+class ReturnRequestReviewAPIView(ReturnAdminAPIView):
+    @extend_schema(
+        operation_id="orders_return_request_review",
+        request=ReturnRequestReviewSerializer,
+        responses={200: ReturnRequestSerializer},
+    )
+    def post(self, request, pk):
+        self.require_admin(request)
+
+        decision = request.data.get("decision")
+
+        if decision not in ("approved", "rejected"):
+            raise ValidationError({
+                "decision": "Choose either approved or rejected."
+            })
+
+        return_request = review_return_request(
+            return_request_id=pk,
+            reviewer=request.user,
+            decision=decision,
+        )
+
+        return Response(
+            ReturnRequestSerializer(return_request).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class ReturnRequestReceiveAPIView(ReturnAdminAPIView):
+    @extend_schema(
+        operation_id="orders_return_request_receive",
+        request=None,
+        responses={200: ReturnRequestSerializer},
+    )
+    def post(self, request, pk):
+        self.require_admin(request)
+
+        return_request = receive_return_request(
+            return_request_id=pk,
+            receiver=request.user,
+        )
+
+        return Response(
+            ReturnRequestSerializer(return_request).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class ReturnRequestCompleteAPIView(ReturnAdminAPIView):
+    @extend_schema(
+        operation_id="orders_return_request_complete",
+        request=None,
+        responses={
+            200: inline_serializer(
+                name="ReturnRequestCompleteResponse",
+                fields={
+                    "return_request": ReturnRequestSerializer(),
+                    "wallet_reversal": inline_serializer(
+                        name="ReturnWalletReversalResponse",
+                        fields={
+                            "created": serializers.BooleanField(),
+                            "no_earning": serializers.BooleanField(),
+                        },
+                    ),
+                },
+            ),
+        },
+    )
+    def post(self, request, pk):
+        self.require_admin(request)
+
+        result = complete_return_request(
+            return_request_id=pk,
+            reviewer=request.user,
+        )
+
+        return Response(
+            {
+                "return_request": ReturnRequestSerializer(
+                    result["return_request"]
+                ).data,
+                "wallet_reversal": {
+                    "created": result["wallet_reversal"].get("created", False),
+                    "no_earning": result["wallet_reversal"].get(
+                        "no_earning", False
+                    ),
+                },
+            },
+            status=status.HTTP_200_OK,
+        )

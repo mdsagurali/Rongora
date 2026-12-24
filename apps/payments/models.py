@@ -1,5 +1,7 @@
 import uuid
+from decimal import Decimal
 from django.conf import settings
+from django.core.validators import MinValueValidator
 from django.db import models
 
 from apps.core.models import BaseModel
@@ -149,12 +151,31 @@ class Refund(BaseModel):
     amount = models.DecimalField(
         max_digits=12,
         decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
     )
     reason = models.TextField()
     status = models.CharField(
         max_length=20,
         choices=Status.choices,
         default=Status.PENDING,
+    )
+    refund_trans_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+    gateway_status = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+    )
+    failure_reason = models.TextField(
+        blank=True,
+        default="",
+    )
+    processed_at = models.DateTimeField(
+        null=True,
+        blank=True,
     )
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -171,6 +192,15 @@ class Refund(BaseModel):
         max_length=100,
         blank=True,
     )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["return_request"],
+                condition=models.Q(return_request__isnull=False),
+                name="unique_refund_per_return_request",
+            ),
+        ]
 
     def __str__(self):
         return f"Refund #{self.pk} - {self.status}"

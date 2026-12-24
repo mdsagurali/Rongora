@@ -3,6 +3,10 @@ from django.urls import path
 
 from .views import (
     CheckoutAPIView,
+    RefundListCreateAPIView,
+    RefundDetailAPIView,
+    RefundReviewAPIView,
+    RefundReconcileAPIView,
     EventCheckoutAPIView,
     SSLCommerzSuccessCallbackAPIView,
     SSLCommerzFailCallbackAPIView,
@@ -11,6 +15,11 @@ from .views import (
 )
 
 urlpatterns = [
+    path("refunds/", RefundListCreateAPIView.as_view(), name="refund-list"),
+    path("refunds/<int:pk>/", RefundDetailAPIView.as_view(), name="refund-detail"),
+    path("refunds/<int:pk>/review/", RefundReviewAPIView.as_view(), name="refund-review"),
+    path("refunds/<int:pk>/reconcile/", RefundReconcileAPIView.as_view(), name="refund-reconcile"),
+
     path("checkout/", CheckoutAPIView.as_view(), name="checkout"),
     path(
         "event-checkout/",
