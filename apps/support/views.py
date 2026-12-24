@@ -5,7 +5,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import extend_schema, extend_schema_view
 
 from .models import Ticket, ChatMessage, Dispute
 from .permissions import IsCustomer, IsSupportStaff
@@ -113,6 +113,20 @@ class TicketStaffUpdateAPIView(APIView):
         )
 
 
+class ChatMessageCreateSerializer(ChatMessageSerializer):
+    class Meta(ChatMessageSerializer.Meta):
+        fields = ("message",)
+
+
+@extend_schema_view(
+    list=extend_schema(
+        responses=ChatMessageSerializer(many=True),
+    ),
+    post=extend_schema(
+        request=ChatMessageCreateSerializer,
+        responses={201: ChatMessageSerializer},
+    ),
+)
 class TicketMessageListCreateAPIView(generics.ListCreateAPIView):
     serializer_class = ChatMessageSerializer
     permission_classes = [IsAuthenticated]
@@ -163,11 +177,6 @@ class TicketMessageListCreateAPIView(generics.ListCreateAPIView):
         if self.request.method == "POST":
             return ChatMessageCreateSerializer
         return ChatMessageSerializer
-
-
-class ChatMessageCreateSerializer(ChatMessageSerializer):
-    class Meta(ChatMessageSerializer.Meta):
-        fields = ("message",)
 
 
 class DisputeListCreateAPIView(generics.ListCreateAPIView):
