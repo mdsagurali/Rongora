@@ -21,3 +21,21 @@ class ReleaseExpiredReservationsCommandTests(SimpleTestCase):
 
         cleanup.assert_called_once_with()
         self.assertIn("3", output.getvalue())
+
+    @patch(
+        "apps.payments.management.commands.release_expired_reservations."
+        "release_expired_reservations"
+    )
+    def test_dry_run_counts_without_releasing(self, cleanup):
+        cleanup.return_value = 5
+        output = StringIO()
+
+        call_command(
+            "release_expired_reservations",
+            "--dry-run",
+            stdout=output,
+        )
+
+        cleanup.assert_called_once_with(dry_run=True)
+        self.assertIn("5", output.getvalue())
+        self.assertIn("none were released", output.getvalue())

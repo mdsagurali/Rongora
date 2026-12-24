@@ -195,19 +195,22 @@ def consume_stock_reservation(*, payment):
 
 
 @transaction.atomic
-def release_expired_reservations():
+def release_expired_reservations(*, dry_run=False):
     """
     Release all active reservations that have expired.
     """
     now = timezone.now()
 
+    expired_reservations = StockReservation.objects.filter(
+        status=StockReservation.Status.ACTIVE,
+        expires_at__lte=now,
+    )
+
+    if dry_run:
+        return expired_reservations.count()
+
     expired_ids = list(
-        StockReservation.objects
-        .filter(
-            status=StockReservation.Status.ACTIVE,
-            expires_at__lte=now,
-        )
-        .values_list("payment_id", flat=True)
+        expired_reservations.values_list("payment_id", flat=True)
     )
 
     released_count = 0

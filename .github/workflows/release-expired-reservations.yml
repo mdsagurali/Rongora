@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run safely without changing production data"
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -20,6 +26,7 @@ jobs:
     env:
       SECRET_KEY: ${{ secrets.RONGORA_SECRET_KEY }}
       DEBUG: "False"
+      DRY_RUN: ${{ inputs.dry_run || 'false' }}
       ALLOWED_HOSTS: localhost
 
       DB_NAME: ${{ secrets.DB_NAME }}
@@ -60,4 +67,9 @@ jobs:
           : "${DB_PORT:?Missing DB_PORT}"
 
       - name: Release expired reservations
-        run: python manage.py release_expired_reservations
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python manage.py release_expired_reservations --dry-run
+          else
+            python manage.py release_expired_reservations
+          fi
