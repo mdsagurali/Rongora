@@ -28,6 +28,8 @@ services:
     value: 'True'
   - key: CSRF_COOKIE_SECURE
     value: 'True'
+  - key: SECURE_HSTS_SECONDS
+    value: '86400'
   - key: DB_HOST
     sync: false
   - key: DB_NAME

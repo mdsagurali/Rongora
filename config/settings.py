@@ -451,6 +451,20 @@ SPECTACULAR_SETTINGS = {
             ("rejected", "Rejected"),
             ("paid", "Paid"),
         ],
+        "TicketStatus": [
+            ("open", "Open"),
+            ("in_progress", "In Progress"),
+            ("waiting_customer", "Waiting Customer"),
+            ("resolved", "Resolved"),
+            ("closed", "Closed"),
+        ],
+        "DisputeStatus": [
+            ("open", "Open"),
+            ("under_review", "Under Review"),
+            ("waiting_customer", "Waiting Customer"),
+            ("resolved", "Resolved"),
+            ("rejected", "Rejected"),
+        ],
         "OrderStatus": [
             ("pending", "Pending"),
             ("confirmed", "Confirmed"),
