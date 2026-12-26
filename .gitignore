@@ -36,3 +36,7 @@ celerybeat-schedule*
 *.backup-*
 *.bak
 *.pre_*
+
+# Audit backup files
+*.audit-backup
+*.schema-backup
